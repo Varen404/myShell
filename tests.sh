@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Compare la sortie du shell au résultat attendu. Lancer avec : make test
 
 SHELL_BIN="$(cd "$(dirname "$0")" && pwd)/shell"
 TMP="$(mktemp -d)"
@@ -9,7 +8,6 @@ cd "$TMP" || exit 1
 ok=0
 ko=0
 
-# check "nom" "commandes" "sortie attendue"
 check() {
     local result
     result="$(printf '%s\n' "$2" | HOME="$TMP" timeout 5 "$SHELL_BIN" 2>&1)"

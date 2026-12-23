@@ -17,13 +17,10 @@ using namespace std;
 const string GREEN("\033[0;32m");
 const string RESET("\033[0m");
 
-//Code de retour de la dernière commande (0 = succès), lu par $? et &&
 int lastStatus = 0;
 
-//Mis à 1 quand l'utilisateur fait Ctrl+C
 volatile sig_atomic_t interrupted = 0;
 
-//Un mot garde ses guillemets : ils sont traités au moment de l'exécution
 struct Token {
     enum Type { WORD, PIPE, AND, REDIR_IN, REDIR_OUT, REDIR_APPEND };
     Type type;
@@ -35,16 +32,12 @@ struct Redirection {
     string file;
 };
 
-//Une commande simple, ex : grep "test" < in.txt > out.txt
 struct Command {
     vector<string> words;
     vector<Redirection> redirections;
 };
 
-//Des commandes reliées par |
 using Pipeline = vector<Command>;
-
-/* ---------- 1. Découpage de la ligne en morceaux ---------- */
 
 bool tokenize(const string& line, vector<Token>& tokens)
 {
@@ -81,7 +74,6 @@ bool tokenize(const string& line, vector<Token>& tokens)
             i++;
         }
         else {
-            //Un mot continue jusqu'à un espace ou un opérateur hors guillemets
             string word;
             char quote = 0;
 
@@ -121,9 +113,6 @@ bool tokenize(const string& line, vector<Token>& tokens)
     return true;
 }
 
-/* ---------- 2. Construction des pipelines ---------- */
-
-//Une ligne = des pipelines séparés par &&
 bool parse(const vector<Token>& tokens, vector<Pipeline>& pipelines)
 {
     pipelines.assign(1, Pipeline(1));
@@ -148,7 +137,6 @@ bool parse(const vector<Token>& tokens, vector<Pipeline>& pipelines)
             }
         }
         else {
-            //Une redirection doit être suivie d'un nom de fichier
             if(i + 1 == tokens.size() || tokens[i + 1].type != Token::WORD){
                 cerr << "shell: file name expected after " << token.text << endl;
                 return false;
@@ -165,9 +153,6 @@ bool parse(const vector<Token>& tokens, vector<Pipeline>& pipelines)
     return true;
 }
 
-/* ---------- 3. Guillemets, variables et ~ ---------- */
-
-//Lit la variable placée à word[i] == '$' et avance i juste après
 string readVariable(const string& word, size_t& i)
 {
     i++;
@@ -210,7 +195,6 @@ string expandWord(const string& word)
     char quote = 0;
     size_t i = 0;
 
-    //~ et ~/dossier deviennent le dossier personnel
     if(word == "~" || word.compare(0, 2, "~/") == 0){
         const char* home = getenv("HOME");
         result = home != nullptr ? home : "~";
@@ -221,7 +205,6 @@ string expandWord(const string& word)
         char c = word[i];
 
         if(c == '\\' && quote != '\''){
-            //Entre "", \ ne protège que " \ et $
             char next = word[i + 1];
             if(quote == '"' && next != '"' && next != '\\' && next != '$'){
                 result += c;
@@ -255,15 +238,12 @@ vector<string> expandWords(const vector<string>& words)
     for(const string& word : words){
         string value = expandWord(word);
 
-        //Une variable vide disparaît, mais "" reste un argument vide
         if(!value.empty() || word.find_first_of("\"'") != string::npos){
             args.push_back(value);
         }
     }
     return args;
 }
-
-/* ---------- 4. Commandes intégrées ---------- */
 
 int cdir(const vector<string>& args)
 {
@@ -335,7 +315,6 @@ int runBuiltin(const vector<string>& args)
             }
         }
         cout.flush();
-        //_exit : dans un pipe, on est dans une copie du shell
         _exit(code & 255);
     }
     if(args[0] == "help"){
@@ -349,8 +328,6 @@ int runBuiltin(const vector<string>& args)
     }
     return 0;
 }
-
-/* ---------- 5. Exécution ---------- */
 
 bool applyRedirections(const vector<Redirection>& redirections)
 {
@@ -378,7 +355,6 @@ bool applyRedirections(const vector<Redirection>& redirections)
     return true;
 }
 
-//cd et exit doivent agir sur le shell lui-même : pas de fork ici
 int runBuiltinInShell(const Command& command, const vector<string>& args)
 {
     int savedIn = fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 10);
@@ -394,10 +370,8 @@ int runBuiltinInShell(const Command& command, const vector<string>& args)
     return status;
 }
 
-//Exécuté dans le processus enfant : ne revient jamais
 [[noreturn]] void runChild(const Command& command)
 {
-    //L'enfant reprend le comportement normal de Ctrl+C et Ctrl+\ .
     signal(SIGINT, SIG_DFL);
     signal(SIGQUIT, SIG_DFL);
 
@@ -415,7 +389,6 @@ int runBuiltinInShell(const Command& command, const vector<string>& args)
         _exit(status);
     }
 
-    //execvp attend un tableau de char* terminé par nullptr
     vector<char*> cArgs;
     for(string& arg : args){
         cArgs.push_back(&arg[0]);
@@ -424,7 +397,6 @@ int runBuiltinInShell(const Command& command, const vector<string>& args)
 
     execvp(cArgs[0], cArgs.data());
 
-    //On n'arrive ici que si execvp a échoué
     if(errno == ENOENT){
         cerr << "shell: " << args[0] << ": command not found" << endl;
         _exit(127);
@@ -459,14 +431,13 @@ int runPipeline(const Pipeline& pipeline)
     }
 
     vector<pid_t> children;
-    int previousRead = -1; //Sortie du pipe précédent
+    int previousRead = -1;
     bool failed = false;
 
     for(size_t i = 0; i < pipeline.size(); i++){
         bool last = i + 1 == pipeline.size();
         int fds[2] = {-1, -1};
 
-        //O_CLOEXEC : les pipes se ferment tout seuls au moment de execvp
         if(!last && pipe2(fds, O_CLOEXEC) != 0){
             perror("pipe failed");
             failed = true;
@@ -489,7 +460,6 @@ int runPipeline(const Pipeline& pipeline)
             runChild(pipeline[i]);
         }
 
-        //Le parent ferme ses copies, sinon le lecteur attendrait sans fin
         if(previousRead != -1){
             close(previousRead);
         }
@@ -510,7 +480,6 @@ int runPipeline(const Pipeline& pipeline)
         close(previousRead);
     }
 
-    //Le résultat d'un pipeline est celui de sa dernière commande
     int status = 0;
     for(pid_t pid : children){
         status = waitChild(pid);
@@ -543,14 +512,11 @@ void runLine(const string& line)
     }
 }
 
-/* ---------- 6. Boucle principale ---------- */
-
 void onInterrupt(int)
 {
     interrupted = 1;
 }
 
-//Affiche le chemin du dossier en vert
 void printPrompt()
 {
     char cwd[PATH_MAX];
@@ -563,13 +529,11 @@ void printPrompt()
 
 int main()
 {
-    //Sans SA_RESTART, Ctrl+C interrompt la lecture et réaffiche l'invite
     struct sigaction action = {};
     action.sa_handler = onInterrupt;
     sigaction(SIGINT, &action, nullptr);
     signal(SIGQUIT, SIG_IGN);
 
-    //Pas d'invite si les commandes viennent d'un fichier ou d'un pipe
     bool interactive = isatty(STDIN_FILENO);
 
     if(interactive){
@@ -593,7 +557,6 @@ int main()
                 cout << endl;
                 continue;
             }
-            //Ctrl+D ou fin du fichier
             if(interactive){
                 cout << endl;
             }
@@ -603,7 +566,6 @@ int main()
         interrupted = 0;
         runLine(line);
 
-        //Ctrl+C pendant une commande : on repart sur une ligne propre
         if(interactive && interrupted){
             cout << endl;
         }
